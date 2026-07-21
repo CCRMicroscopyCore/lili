@@ -1,0 +1,846 @@
+---
+title: "CD31 FOXO1 analysis"
+subtitle: "Lili Li / Giovanna Tosato lab"
+date: today
+author: "Andy D. Tran, CCR Microscopy Core, LCBG, CCR, NCI"
+format: 
+  html:
+    code-fold: true 
+    self-contained: true
+    toc: true 
+    theme: cerulean
+editor: visual
+execute: 
+  eval: false 
+  echo: true 
+  output: true 
+editor_options:
+  chunk_output_type: inline
+---
+
+# ![](images/Confocal_core_icon_transparent_small-02.png)
+
+# Overview
+
+Image analysis of cropped sections of CD31/FOXO1 tumor images. Exported .LIF images to TIF, denoised in NIS-Elements.
+
+![](images/clipboard-3950699229.png)
+
+# Image post-processing
+
+## Denoise.AI
+
+Denoised in NIS-Elements AR v. 6.10.02 using Denoise.ai.
+
+# Image analysis
+
+Written in Python v. 3.12.9
+
+Use denoised images
+
+Channel assignments:
+
+- Ch0 = CD31
+
+- Ch1 = FOXO1
+
+- Ch2 = DAPI
+
+## Load packages and libraries
+
+```{python}
+
+import os 
+import numpy as np 
+import pandas as pd 
+import napari
+import re 
+
+from scipy import ndimage as nd 
+from aicsimageio import AICSImage 
+from tifffile import imread, imwrite
+from skimage.io import imread as png_imread
+from cellpose import models
+from skimage.segmentation import expand_labels
+from skimage.measure import regionprops, label, regionprops_table
+from skimage.morphology import dilation, disk
+from tqdm import tqdm
+```
+
+## Define path
+
+```{python}
+
+base_path = r'/Volumes/CCMC/Analysis/[NCI] [LCO] Giovanna Tosato/Lili Li/images/FOXO1+CD31 crop/denoise'
+```
+
+## Get image list
+
+```{python}
+
+tmp_list = os.listdir(base_path)
+
+img_list = [] 
+for tmp in tmp_list:
+  if re.search('Denoised.tif', tmp):
+    img_list.append(tmp)
+    
+print(img_list)
+print(len(img_list))
+```
+
+## Open image, split channels
+
+```{python}
+
+img_name = img_list[0]
+print(img_name)
+img_path = os.path.join(base_path, img_name)
+
+img = imread(img_path)
+print(img.shape)
+
+img_cd31 = img[:, :, 0]
+img_foxo1 = img[:, :, 1]
+img_dapi = img[:, :, 2]
+
+viewer = napari.Viewer() 
+
+cd31_layer = viewer.add_image(
+  img_cd31,
+  colormap = 'red',
+  blending = 'additive'
+)
+
+foxo1_layer = viewer.add_image(
+  img_foxo1,
+  colormap = 'green',
+  blending = 'additive'
+)
+
+dapi_layer = viewer.add_image(
+  img_dapi,
+  colormap = 'blue',
+  blending = 'additive'
+)
+
+napari.run()
+```
+
+## CD31 segmentation
+
+### Cellpose segmentation
+
+Trained a deep-learning Cellpose segmentation model using HPC Biowulf resources based on *cyto3*. Trained using p100 GPU/32GB and segment using A100 GPU/240GB. Expand segment to create label image.
+
+```{python}
+
+cd31_model_path = r'/Volumes/CCMC/Analysis/[NCI] [LCO] Giovanna Tosato/Lili Li/training/cd31/models/lili_cd31_01'
+
+cd31_model = models.CellposeModel(gpu = True, pretrained_model = cd31_model_path)
+```
+
+```{python}
+
+for img_name in img_list:
+  print(img_name)
+  print(str(img_list.index(img_name) + 1) + '/' + str(len(img_list)))
+  
+  img_path = os.path.join(base_path, img_name)
+  img = imread(img_path)
+  print(img.shape)
+  
+  img_cd31 = img[:, :, 0]
+  
+  tmp_cd31, flows, styles = cd31_model.eval(img_cd31, channels = [0, 0])
+  tmp_cd31 = expand_labels(tmp_cd31, distance = 6)
+  tmp_cd31 = np.where(tmp_cd31 > 0, 255, 0)
+  label_cd31 = label(tmp_cd31)
+  label_cd31 = np.uint8(label_cd31)
+  print(label_cd31.shape)
+  
+  label_cd31_path = os.path.join(base_path, img_name.replace('.tif', '_cd31_label.tif'))
+  imwrite(label_cd31_path, label_cd31)
+```
+
+### View CD31 endothelial segments
+
+```{python}
+
+viewer = napari.Viewer()
+
+cd31_layer = viewer.add_image(
+  img_cd31,
+  colormap = 'red',
+  blending = 'additive'
+)
+
+label_layer = viewer.add_labels(
+  label_cd31
+)
+
+napari.run()
+```
+
+::: panel-tabset
+#### CD31
+
+![](images/clipboard-2846310458.png)
+
+#### CD31 segments
+
+![](images/clipboard-2272690693.png)
+:::
+
+## Nuclear segmentation
+
+### Cellpose segmentation
+
+Trained a Cellpose model for nuclei using HPC Biowulf resources based on *nuclei*. Training using P100 GPU/32GB and segmentation using A100 GPU/240GB.
+
+```{python}
+
+nuc_model_path = r'/Volumes/CCMC/Analysis/[NCI] [LCO] Giovanna Tosato/Lili Li/training/nuc/models/lili_nuc_01'
+
+nuc_model = models.CellposeModel(gpu = True, pretrained_model = nuc_model_path)
+```
+
+```{python}
+
+for img_name in img_list:
+  print(img_name)
+  print(str(img_list.index(img_name) + 1) + '/' + str(len(img_list)))
+  
+  img_path = os.path.join(base_path, img_name)
+  img = imread(img_path)
+  print(img.shape)
+  
+  img_dapi = img[:, :, 2]
+  
+  label_dapi, flows, styles = nuc_model.eval(img_dapi, channels = [0, 0])
+  label_dapi = np.uint16(label_dapi)
+  print(label_dapi.shape)
+  
+  label_dapi_path = os.path.join(base_path, img_name.replace('.tif', '_nuc_label.tif'))
+  imwrite(label_dapi_path, label_dapi)
+```
+
+### View nuclear segments
+
+```{python}
+
+viewer = napari.Viewer()
+
+dapi_layer = viewer.add_image(
+  img_dapi,
+  colormap = 'blue',
+  blending = 'additive'
+)
+
+label_layer = viewer.add_labels(
+  label_dapi
+)
+
+napari.run()
+```
+
+::: panel-tabset
+#### DAPI
+
+![](images/clipboard-3912460998.png)
+
+#### Nuclear segments
+
+![](images/clipboard-3237056051.png)
+:::
+
+## Image quantification
+
+### Define ROI quant function
+
+```{python}
+
+def roi_quant(label_img, label_cd31, img_foxo1):
+  df = pd.DataFrame() 
+  
+  roi_id = [] 
+  endo_id = [] 
+  frame_size = []
+  area = [] 
+  foxo1_int = [] 
+  
+  cd31_props = regionprops(label_img, intensity_image = label_cd31)
+  foxo1_props = regionprops(label_img, intensity_image = img_foxo1)
+  
+  for roi in tqdm(range(len(cd31_props))):
+    roi_id.append(cd31_props[roi].label)
+    endo_id.append(round(cd31_props[roi].mean_intensity))
+    frame_size.append(label_img.shape[0] * label_img.shape[1])
+    area.append(cd31_props[roi].area)
+    foxo1_int.append(foxo1_props[roi].mean_intensity)
+    
+  df['roi_id'] = roi_id 
+  df['endo_id'] = endo_id
+  df['frame_size'] = frame_size
+  df['area'] = area
+  df['foxo1_int'] = foxo1_int
+  
+  return df
+```
+
+### Quantify endothelial segments
+
+```{python}
+
+for img_name in img_list:
+  print(img_name)
+  print(str(img_list.index(img_name) + 1) + '/' + str(len(img_list)))
+  
+  img_path = os.path.join(base_path, img_name)
+  img = imread(img_path)
+  print(img.shape)
+  
+  img_foxo1 = img[:, :, 1]
+  
+  label_cd31_path = os.path.join(
+    base_path, 
+    img_name.replace('.tif', '_cd31_label.tif')
+    )
+  label_cd31 = imread(label_cd31_path)
+  print(label_cd31.shape)
+  
+  df_cd31 = roi_quant(label_cd31, label_cd31, img_foxo1)
+  df_cd31_path = os.path.join(
+    base_path, 
+    img_name.replace('.tif', '_cd31_output.csv')
+  )
+  df_cd31.to_csv(df_cd31_path, header = True)
+```
+
+### Quantify nuclear segments
+
+```{python}
+
+for img_name in img_list:
+  print(img_name)
+  print(str(img_list.index(img_name) + 1) + '/' + str(len(img_list)))
+  
+  img_path = os.path.join(base_path, img_name)
+  img = imread(img_path)
+  print(img.shape)
+  
+  img_foxo1 = img[:, :, 1]
+  
+  label_cd31_path = os.path.join(
+    base_path, 
+    img_name.replace('.tif', '_cd31_label.tif')
+    )
+  label_cd31 = imread(label_cd31_path)
+  print(label_cd31.shape)
+  
+  label_nuc_path = os.path.join(
+    base_path,
+    img_name.replace('.tif', '_nuc_label.tif')
+  )
+  label_nuc = imread(label_nuc_path)
+  print(label_nuc.shape)
+  
+  df_nuc = roi_quant(label_nuc, label_cd31, img_foxo1)
+  df_nuc_path = os.path.join(
+    base_path, 
+    img_name.replace('.tif', '_nuc_output.csv')
+  )
+  df_nuc.to_csv(df_nuc_path, header = True)
+```
+
+# Data analysis
+
+Written in R (v 4.5.1)
+
+## Load libraries and themes
+
+```{r}
+#| eval: true 
+
+library(tidyverse)
+
+theme <- theme(panel.grid.major=element_blank(),
+               panel.grid.minor=element_blank(),
+               panel.background=element_blank(),
+               axis.line=element_line(color="black", linewidth=1),
+               axis.ticks=element_line(color="black", linewidth=1),
+               text=element_text(size=18),
+               plot.title=element_text(size=24),
+               axis.text=element_text(color="black"),
+               plot.margin=unit(c(0.5, 0.5, 0.5, 0.5), "cm"))
+
+```
+
+## Define paths
+
+```{r}
+#| eval: true 
+
+base_path <-  '/Volumes/CCMC/Analysis/[NCI] [LCO] Giovanna Tosato/Lili Li/images/FOXO1+CD31 crop/denoise'
+
+output_path <-  '/Volumes/CCMC/Analysis/[NCI] [LCO] Giovanna Tosato/Lili Li/results/CD31+FOXO1'
+
+```
+
+## Load data
+
+### File load function
+
+```{r}
+#| eval: true 
+
+csv_open <- function(csv_type){
+  csv_list <- list.files(base_path, pattern = csv_type)
+  for(csv_name in csv_list){
+    print(csv_name)
+    csv_path <- file.path(base_path, csv_name)
+    csv_tmp <- read_csv(csv_path) |> 
+      mutate(image = str_replace(csv_name, csv_type, '')) |> 
+      mutate(image = str_replace(image, csv_type, '')) |> 
+      mutate(
+        roi_id = as.integer(roi_id),
+        endo_id = as.integer(endo_id),
+        frame_size = as.numeric(frame_size),
+        area = as.numeric(area),
+        foxo1_int = as.numeric(foxo1_int)
+      ) |> 
+      select(
+        image,
+        roi_id,
+        endo_id,
+        frame_size,
+        area,
+        foxo1_int
+      )
+    df_tmp <- full_join(df_tmp, csv_tmp)
+  }
+  return(df_tmp)
+}
+
+```
+
+### Load endothelial data
+
+```{r}
+#| eval: true 
+
+df_tmp <- tibble(
+  image = character(),
+  roi_id = integer(),
+  endo_id = integer(),
+  frame_size = numeric(),
+  area = numeric(),
+  foxo1_int = numeric()
+)
+
+df_endo <- csv_open('_cd31_output.csv') |> 
+  rename(
+    endo_area = area,
+    endo_foxo1_int = foxo1_int
+  ) |> 
+  select(
+    image,
+    endo_id,
+    frame_size,
+    endo_area,
+    endo_foxo1_int
+  )
+```
+
+### Load nuclear data
+
+```{r}
+#| eval: true 
+
+df_tmp <- tibble(
+  image = character(),
+  roi_id = integer(),
+  endo_id = integer(),
+  frame_size = numeric(),
+  area = numeric(),
+  foxo1_int = numeric()
+)
+
+df_nuc <- csv_open('_nuc_output.csv') |> 
+  rename(
+    nuc_area = area,
+    nuc_foxo1_int = foxo1_int
+  ) |> 
+  select(
+    image,
+    roi_id,
+    endo_id,
+    frame_size,
+    nuc_area,
+    nuc_foxo1_int
+  )
+```
+
+## Data cleaning
+
+### Endothelial area
+
+```{r}
+#| eval: true 
+
+df_endo_area <- df_endo |> 
+  group_by(
+    image
+  ) |> 
+  summarize(
+    endo_area = sum(endo_area),
+    frame_size = mean(frame_size)
+  ) |> 
+  mutate(
+    percent_endo_area = endo_area / frame_size * 100
+  ) |> 
+  mutate(
+    treatment = case_when(
+      grepl('Con', image) ~ 'Control',
+      grepl('Test', image) ~ 'Test',
+      grepl('TEST', image) ~ 'Test'
+    )
+  )
+
+df_endo_area$treatment <- factor(
+  df_endo_area$treatment,
+  levels = c(
+    'Control',
+    'Test'
+  )
+)
+
+unique(df_endo_area$treatment)
+any(is.na(df_endo_area))
+```
+
+### CD31+DAPI+ cells
+
+```{r}
+#| eval: true 
+
+df_cd31_nuc <- df_nuc |> 
+  mutate(
+    cd31_count = ifelse(endo_id > 0, 1, 0)
+  ) |> 
+  group_by(
+    image
+  ) |> 
+  summarize(
+    cd31_count = sum(cd31_count),
+    total = n()
+  ) |> 
+  mutate(
+    percent_cd31_pos = cd31_count / total * 100
+  ) |> 
+  mutate(
+    treatment = case_when(
+      grepl('Con', image) ~ 'Control',
+      grepl('Test', image) ~ 'Test',
+      grepl('TEST', image) ~ 'Test'
+    )
+  )
+
+df_cd31_nuc$treatment <- factor(
+  df_cd31_nuc$treatment,
+  levels = c(
+    'Control',
+    'Test'
+  )
+)
+
+unique(df_cd31_nuc$treatment)
+any(is.na(df_cd31_nuc))
+```
+
+### FOXO1+DAPI+ cells
+
+#### Plot FOXO1 intensity distribution
+
+```{r}
+#| eval: true 
+
+df_plot <- df_nuc 
+
+ggplot(df_nuc, aes(x = nuc_foxo1_int)) +
+  geom_histogram(
+    aes(y = after_stat(..density..)),
+    col = 'black',
+    fill = 'white'
+  ) +
+  geom_density(
+    col = 'red'
+  ) +
+  geom_vline(
+    xintercept = 3,
+    col = 'red',
+    linetype = 2
+  ) +
+  scale_x_log10() +
+  annotation_logticks(
+    base = 10,
+    sides = 'b'
+  ) +
+  theme +
+  labs(
+    title = 'FOXO1 intensity distribution',
+    x = 'Intensity [AU]'
+  )
+
+```
+
+### Threshold FOXO1+ cells
+
+```{r}
+#| eval: true 
+
+df_foxo1_nuc <- df_nuc |> 
+  mutate(
+    foxo1_count = ifelse(nuc_foxo1_int >= 3, 1, 0)
+  ) |> 
+  group_by(
+    image
+  ) |> 
+  summarize(
+    foxo1_count = sum(foxo1_count),
+    total = n()
+  ) |> 
+  mutate(
+    percent_foxo1_pos = foxo1_count / total * 100
+  ) |> 
+  mutate(
+    treatment = case_when(
+      grepl('Con', image) ~ 'Control',
+      grepl('Test', image) ~ 'Test',
+      grepl('TEST', image) ~ 'Test'
+    )
+  )
+
+df_foxo1_nuc$treatment <- factor(
+  df_foxo1_nuc$treatment,
+  levels = c(
+    'Control',
+    'Test'
+  )
+)
+
+unique(df_foxo1_nuc$treatment)
+any(is.na(df_foxo1_nuc))  
+
+```
+
+### FOXO1+CD31+DAPI+ cells
+
+```{r}
+#| eval: true 
+
+df_foxo1_cd31 <- df_nuc |> 
+  filter(endo_id > 0) |> 
+  full_join(df_endo) |> 
+  mutate(
+    foxo1_count = ifelse(nuc_foxo1_int >= 3, 1, 0)
+  ) |> 
+  group_by(
+    image,
+    endo_id
+  ) |> 
+  summarize(
+    foxo1_count = sum(foxo1_count),
+    endo_area = mean(endo_area)
+  ) |> 
+  mutate(
+    foxo1_count = replace_na(foxo1_count, 0)
+  ) |> 
+  mutate(
+    foxo1_cd31_count = foxo1_count / endo_area
+  ) |> 
+  mutate(
+    treatment = case_when(
+      grepl('Con', image) ~ 'Control',
+      grepl('Test', image) ~ 'Test',
+      grepl('TEST', image) ~ 'Test'
+    )
+  )
+
+unique(df_foxo1_cd31$treatment)
+any(is.na(df_foxo1_cd31))  
+```
+
+## Data visualization
+
+### CD31+ endothelial area normalized to image size
+
+```{r}
+#| eval: true 
+
+df_plot <- df_endo_area
+
+ggplot(df_plot, aes(x = treatment, y = percent_endo_area, fill = treatment)) +
+  geom_jitter(
+    width = 0.35,
+    size = 1,
+    alpha = 0.5,
+    show.legend = F
+  ) +
+  geom_violin(
+    width = 0.5,
+    alpha = 0.75,
+    col = 'black',
+    show.legend = F
+  ) +
+  geom_boxplot(
+    width = 0.1,
+    alpha = 0.75,
+    col = 'black',
+    outlier.size = -1,
+    show.legend = F
+  ) +
+  theme +
+  labs(
+    title = 'CD31+ area per image area',
+    y = 'Percent area [%]',
+    x = 'Treatment'
+  )
+
+```
+
+### Percent CD31+DAPI+ cells / total cells
+
+```{r}
+#| eval: true 
+
+df_plot <- df_cd31_nuc
+
+ggplot(df_plot, aes(x = treatment, y = percent_cd31_pos, fill = treatment)) +
+  geom_jitter(
+    width = 0.35,
+    size = 1,
+    alpha = 0.5,
+    show.legend = F
+  ) +
+  geom_violin(
+    width = 0.5,
+    alpha = 0.75,
+    col = 'black',
+    show.legend = F
+  ) +
+  geom_boxplot(
+    width = 0.1,
+    alpha = 0.75,
+    col = 'black',
+    outlier.size = -1,
+    show.legend = F
+  ) +
+  theme +
+  labs(
+    title = 'Percent CD31+DAPI+ cells',
+    y = 'Percent of total cells [%]',
+    x = 'Treatment'
+  )
+
+
+```
+
+### Percent FOXO1+DAPI+ cells / total cells
+
+```{r}
+#| eval: true 
+
+df_plot <- df_foxo1_nuc
+
+ggplot(df_plot, aes(x = treatment, y = percent_foxo1_pos, fill = treatment)) +
+  geom_jitter(
+    width = 0.35,
+    size = 1,
+    alpha = 0.5,
+    show.legend = F
+  ) +
+  geom_violin(
+    width = 0.5,
+    alpha = 0.75,
+    col = 'black',
+    show.legend = F
+  ) +
+  geom_boxplot(
+    width = 0.1,
+    alpha = 0.75,
+    col = 'black',
+    outlier.size = -1,
+    show.legend = F
+  ) +
+  theme +
+  labs(
+    title = 'Percent FOXO1+DAPI+ cells',
+    y = 'Percent of total cells [%]',
+    x = 'Treatment'
+  )
+
+```
+
+### FOXO1+CD31+DAPI+ cell count vs CD31+ area
+
+```{r}
+#| eval: true 
+
+df_plot <- df_foxo1_cd31
+
+ggplot(df_plot, aes(x = treatment, y = foxo1_cd31_count, fill = treatment)) +
+  geom_jitter(
+    width = 0.35,
+    size = 1,
+    alpha = 0.5,
+    show.legend = F
+  ) +
+  geom_violin(
+    width = 0.5,
+    alpha = 0.75,
+    col = 'black',
+    show.legend = F
+  ) +
+  geom_boxplot(
+    width = 0.1,
+    alpha = 0.75,
+    col = 'black',
+    outlier.size = -1,
+    show.legend = F
+  ) +
+  ylim(0, 0.03) +
+  theme +
+  labs(
+    title = 'FOXO1+CD31+ cells / CD31+ area',
+    y = 'Count relative to CD31+ area',
+    x = 'Treatment'
+  )
+
+```
+
+## Export spreadsheet
+
+```{r}
+#| eval: false 
+
+csv_name <- 'endo_area.csv'
+csv_path <- file.path(output_path, csv_name)
+
+write_csv(df_endo_area, csv_path)
+
+csv_name <- 'cd31_cells.csv'
+csv_path <- file.path(output_path, csv_name)
+
+write_csv(df_cd31_nuc, csv_path)
+
+csv_name <- 'foxo1_cells.csv'
+csv_path <- file.path(output_path, csv_name)
+
+write_csv(df_foxo1_nuc, csv_path)
+
+csv_name <- 'cd31_foxo1_area.csv'
+csv_path <- file.path(output_path, csv_name)
+
+write_csv(df_foxo1_cd31, csv_path)
+```
